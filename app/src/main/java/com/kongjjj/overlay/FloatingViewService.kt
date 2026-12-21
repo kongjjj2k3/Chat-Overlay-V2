@@ -141,7 +141,7 @@ class FloatingViewService : Service(), LifecycleOwner, SavedStateRegistryOwner {
             Notification.Builder(this)
         }
         return builder
-            .setContentTitle("Chat Overlay")
+            .setContentTitle(getString(R.string.app_name))
             .setContentText("Running...")
             .setSmallIcon(R.mipmap.ic_launcher)
             .build()

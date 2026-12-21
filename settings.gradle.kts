@@ -22,5 +22,5 @@ dependencyResolutionManagement {
     }
 }
 
-rootProject.name = "Chat Overlay"
+rootProject.name = "Chat Overlay V2"
 include(":app")

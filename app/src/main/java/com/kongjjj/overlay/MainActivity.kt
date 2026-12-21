@@ -109,7 +109,7 @@ class MainActivity : ComponentActivity() {
                         verticalArrangement = Arrangement.Center
                     ) {
                         Text(
-                            text = "Chat Overlay",
+                            text = "Chat Overlay V2",
                             style = MaterialTheme.typography.headlineMedium
                         )
                         

@@ -1,6 +1,6 @@
 <?xml version="1.0" encoding="utf-8"?>
 <resources>
-    <string name="app_name">StreamElements Transparent Overlay</string>
+    <string name="app_name">Chat Overlay V2</string>
     <string name="settings">Settings</string>
     <string name="instruction">Instructions</string>
     <string name="version_info">About</string>

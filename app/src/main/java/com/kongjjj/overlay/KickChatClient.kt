@@ -33,12 +33,18 @@ data class KickChannelInfo(
     val pusherWsUrl: String? = null
 )
 
+data class KickSubBadge(
+    val months: Int,
+    val badgeUrl: String
+)
+
 class KickChatClient {
     private val tag = "KickChatClient"
     private val http = OkHttpClient()
     private val scope = CoroutineScope(Dispatchers.IO)
     private var webSocket: WebSocket? = null
     private var connectionJob: Job? = null
+    private var channelSubBadges: List<KickSubBadge> = emptyList()
 
     private val _messages = MutableStateFlow<List<ChatMessage>>(emptyList())
     val messages: StateFlow<List<ChatMessage>> = _messages
@@ -146,6 +152,25 @@ class KickChatClient {
                         category = catObj?.optString("name")?.ifBlank { null }
                     }
                 }
+
+                val subBadgesArr = root.optJSONArray("subscriber_badges")
+                val subBadgesList = mutableListOf<KickSubBadge>()
+                if (subBadgesArr != null) {
+                    for (i in 0 until subBadgesArr.length()) {
+                        val b = subBadgesArr.optJSONObject(i) ?: continue
+                        val months = b.optInt("months", b.optInt("count", 0))
+                        val badgeImgObj = b.optJSONObject("badge_image")
+                        val url = badgeImgObj?.optString("src")?.takeIf { it.isNotBlank() }
+                            ?: badgeImgObj?.optString("url")?.takeIf { it.isNotBlank() }
+                            ?: b.optString("image_url").takeIf { it.isNotBlank() }
+                            ?: b.optString("url").takeIf { it.isNotBlank() }
+                        if (url != null) {
+                            subBadgesList.add(KickSubBadge(months, fixKickImageUrl(url)))
+                        }
+                    }
+                }
+                channelSubBadges = subBadgesList.sortedByDescending { it.months }
+                Log.d(tag, "Loaded ${channelSubBadges.size} subscriber badges for $slug")
 
                 Log.d(tag, "Resolved Kick $slug -> chatroomId=$chatroomId, chatroomChannelId=$chatroomChannelId, userId=$userId, viewers=$viewers")
 
@@ -282,41 +307,7 @@ class KickChatClient {
                     val identity = sender?.optJSONObject("identity")
                     val colorHex = identity?.optString("color")?.takeIf { it.isNotBlank() }
 
-                    val badgeTags = mutableListOf<String>()
-
-                    // Check badges_v2 first (contains direct image_url)
-                    val badgesV2Arr = identity?.optJSONArray("badges_v2")
-                    if (badgesV2Arr != null && badgesV2Arr.length() > 0) {
-                        for (i in 0 until badgesV2Arr.length()) {
-                            val b = badgesV2Arr.optJSONObject(i) ?: continue
-                            val imgUrl = b.optString("image_url")
-                            if (imgUrl.isNotBlank()) {
-                                badgeTags.add(imgUrl)
-                            }
-                        }
-                    }
-
-                    // Fallback to badges array if badges_v2 is missing or empty
-                    if (badgeTags.isEmpty()) {
-                        val badgesArr = identity?.optJSONArray("badges")
-                        if (badgesArr != null) {
-                            for (i in 0 until badgesArr.length()) {
-                                val b = badgesArr.optJSONObject(i) ?: continue
-                                val type = b.optString("type")
-                                val active = b.optBoolean("active", true)
-                                if (active) {
-                                    val badgeObj = b.optJSONObject("badge")
-                                    val imageUrl = badgeObj?.optString("url")?.takeIf { it.isNotBlank() }
-                                        ?: badgeObj?.optString("image")?.takeIf { it.isNotBlank() }
-                                    if (imageUrl != null) {
-                                        badgeTags.add(imageUrl)
-                                    } else if (type.isNotBlank()) {
-                                        badgeTags.add("kick-$type")
-                                    }
-                                }
-                            }
-                        }
-                    }
+                    val badgeTags = parseKickBadges(dataObj)
 
                     val msg = ChatMessage(
                         id = msgId,
@@ -389,6 +380,123 @@ class KickChatClient {
         webSocket?.close(1000, null)
         webSocket = null
         _connected.value = false
+    }
+
+    private fun parseKickBadges(dataObj: JSONObject): List<String> {
+        val badgeTags = mutableListOf<String>()
+        val sender = dataObj.optJSONObject("sender")
+        val identity = sender?.optJSONObject("identity") ?: sender
+
+        // 1. Try badges_v2 first
+        val badgesV2Arr = identity?.optJSONArray("badges_v2")
+            ?: sender?.optJSONArray("badges_v2")
+            ?: dataObj.optJSONArray("badges_v2")
+
+        if (badgesV2Arr != null && badgesV2Arr.length() > 0) {
+            for (i in 0 until badgesV2Arr.length()) {
+                val b = badgesV2Arr.optJSONObject(i) ?: continue
+                val active = b.optBoolean("active", true)
+                if (active) {
+                    val imgUrl = extractBadgeImageUrl(b)
+                    if (imgUrl != null) {
+                        badgeTags.add(imgUrl)
+                    } else {
+                        val type = b.optString("type")
+                        val count = b.optInt("count", b.optInt("months", 1))
+                        val resolvedUrl = resolveKickBadgeUrl(type, count)
+                        if (resolvedUrl != null) {
+                            badgeTags.add(resolvedUrl)
+                        }
+                    }
+                }
+            }
+        }
+
+        // 2. Try badges array if badges_v2 was empty
+        if (badgeTags.isEmpty()) {
+            val badgesArr = identity?.optJSONArray("badges")
+                ?: sender?.optJSONArray("badges")
+                ?: dataObj.optJSONArray("badges")
+
+            if (badgesArr != null && badgesArr.length() > 0) {
+                for (i in 0 until badgesArr.length()) {
+                    val b = badgesArr.optJSONObject(i) ?: continue
+                    val active = b.optBoolean("active", true)
+                    if (active) {
+                        val imgUrl = extractBadgeImageUrl(b)
+                        if (imgUrl != null) {
+                            badgeTags.add(imgUrl)
+                        } else {
+                            val type = b.optString("type")
+                            val count = b.optInt("count", b.optInt("months", 1))
+                            val resolvedUrl = resolveKickBadgeUrl(type, count)
+                            if (resolvedUrl != null) {
+                                badgeTags.add(resolvedUrl)
+                            }
+                        }
+                    }
+                }
+            }
+        }
+
+        return badgeTags
+    }
+
+    private fun resolveKickBadgeUrl(type: String, count: Int): String? {
+        if (type.isBlank()) return null
+
+        if (type == "subscriber" || type == "sub_gifter" || type == "founder") {
+            val customSubBadge = channelSubBadges.firstOrNull { it.months <= count }?.badgeUrl
+                ?: channelSubBadges.lastOrNull()?.badgeUrl
+            if (customSubBadge != null) {
+                return customSubBadge
+            }
+        }
+
+        return "kick-$type"
+    }
+
+    private fun extractBadgeImageUrl(b: JSONObject): String? {
+        // Direct property image_url / url / image
+        b.optString("image_url").takeIf { it.isNotBlank() }?.let { return fixKickImageUrl(it) }
+        b.optString("url").takeIf { it.isNotBlank() }?.let { return fixKickImageUrl(it) }
+        b.optString("image").takeIf { it.isNotBlank() }?.let { return fixKickImageUrl(it) }
+
+        // Check badge_image object
+        val badgeImgObj = b.optJSONObject("badge_image")
+        if (badgeImgObj != null) {
+            badgeImgObj.optString("src").takeIf { it.isNotBlank() }?.let { return fixKickImageUrl(it) }
+            badgeImgObj.optString("url").takeIf { it.isNotBlank() }?.let { return fixKickImageUrl(it) }
+            badgeImgObj.optString("image").takeIf { it.isNotBlank() }?.let { return fixKickImageUrl(it) }
+            badgeImgObj.optString("srcset").takeIf { it.isNotBlank() }?.let { return fixKickImageUrl(it.substringBefore(" ").trim()) }
+        }
+
+        // Check nested badge object
+        val badgeObj = b.optJSONObject("badge")
+        if (badgeObj != null) {
+            badgeObj.optString("image_url").takeIf { it.isNotBlank() }?.let { return fixKickImageUrl(it) }
+            badgeObj.optString("url").takeIf { it.isNotBlank() }?.let { return fixKickImageUrl(it) }
+            badgeObj.optString("image").takeIf { it.isNotBlank() }?.let { return fixKickImageUrl(it) }
+
+            val nestedBadgeImgObj = badgeObj.optJSONObject("badge_image")
+            if (nestedBadgeImgObj != null) {
+                nestedBadgeImgObj.optString("src").takeIf { it.isNotBlank() }?.let { return fixKickImageUrl(it) }
+                nestedBadgeImgObj.optString("url").takeIf { it.isNotBlank() }?.let { return fixKickImageUrl(it) }
+                nestedBadgeImgObj.optString("image").takeIf { it.isNotBlank() }?.let { return fixKickImageUrl(it) }
+                nestedBadgeImgObj.optString("srcset").takeIf { it.isNotBlank() }?.let { return fixKickImageUrl(it.substringBefore(" ").trim()) }
+            }
+        }
+
+        return null
+    }
+
+    private fun fixKickImageUrl(rawUrl: String): String {
+        val trimmed = rawUrl.trim()
+        return when {
+            trimmed.startsWith("//") -> "https:$trimmed"
+            trimmed.startsWith("/") -> "https://kick.com$trimmed"
+            else -> trimmed
+        }
     }
 
     fun clearMessages() {

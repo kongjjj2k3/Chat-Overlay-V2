@@ -23,6 +23,7 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.Shadow
+import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.Placeholder
@@ -42,6 +43,8 @@ import androidx.core.graphics.toColorInt
 import coil.ImageLoader
 import coil.compose.AsyncImage
 import coil.decode.GifDecoder
+import coil.decode.SvgDecoder
+import okhttp3.OkHttpClient
 import java.text.SimpleDateFormat
 import java.util.Date
 import java.util.Locale
@@ -132,12 +135,27 @@ fun ChatScreen(
     }
 
     val context = LocalContext.current
-    val imageLoader: ImageLoader = remember(animatedEmotes) {
-        if (animatedEmotes) {
-            ImageLoader.Builder(context).components { add(GifDecoder.Factory()) }.build()
-        } else {
-            ImageLoader.Builder(context).build()
-        }
+    val imageLoader: ImageLoader = remember(animatedEmotes, context) {
+        val okHttpClient = OkHttpClient.Builder()
+            .addInterceptor { chain ->
+                val request = chain.request().newBuilder()
+                    .header("User-Agent", "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/128.0.0.0 Safari/537.36")
+                    .header("Referer", "https://kick.com/")
+                    .header("Accept", "image/avif,image/webp,image/apng,image/svg+xml,image/*,*/*;q=0.8")
+                    .build()
+                chain.proceed(request)
+            }
+            .build()
+
+        ImageLoader.Builder(context)
+            .okHttpClient(okHttpClient)
+            .components {
+                add(SvgDecoder.Factory())
+                if (animatedEmotes) {
+                    add(GifDecoder.Factory())
+                }
+            }
+            .build()
     }
 
     Column(modifier = Modifier.fillMaxSize()) {
@@ -606,8 +624,13 @@ private fun ChatMessageRow(
                     Placeholder(badgeSize, badgeSize, PlaceholderVerticalAlign.TextCenter)
                 ) {
                     val model: Any = if (url == "local:ic_youtubemod") R.drawable.ic_youtubemod else url
-                    AsyncImage(model = model, contentDescription = null,
-                        imageLoader = imageLoader, modifier = Modifier.fillMaxSize())
+                    AsyncImage(
+                        model = model,
+                        contentDescription = null,
+                        imageLoader = imageLoader,
+                        contentScale = ContentScale.Fit,
+                        modifier = Modifier.fillMaxSize()
+                    )
                 })
             }
             put("system_star", InlineTextContent(
